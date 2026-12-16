@@ -1,0 +1,150 @@
+name: iOS build & release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test, package IPA
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          swift --version
+          xcodegen --version || true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache Qwen3 model
+        uses: actions/cache@v4
+        with:
+          path: NERDAI/Resources/Qwen3-0.6B-Q4_K_M.gguf
+          key: qwen3-0.6b-q4km-v1
+
+      - name: Fetch offline brain (Qwen3-0.6B)
+        run: bash scripts/fetch-model.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build and test (iOS Simulator)
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild test \
+            -project NERDAI.xcodeproj \
+            -scheme NERDAI \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/Tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build/test.log
+
+      - name: Build simulator app & screenshot
+        if: always()
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project NERDAI.xcodeproj \
+            -scheme NERDAI \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet 2>&1 | tee build/sim-build.log
+          APP="build/DerivedData/Build/Products/Debug-iphonesimulator/NERDAI.app"
+          ls -la "$APP" || true
+          xcrun simctl boot "iPhone 17 Pro" || true
+          xcrun simctl bootstatus "iPhone 17 Pro" -b || true
+          xcrun simctl install booted "$APP" || true
+          xcrun simctl launch booted ai.nerd.assistant || true
+          sleep 6
+          mkdir -p docs/screenshots
+          xcrun simctl io booted screenshot docs/screenshots/home.png || true
+
+      - name: Archive for device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project NERDAI.xcodeproj \
+            -scheme NERDAI \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/NERDAI.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            -quiet 2>&1 | tee build/archive.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find build/NERDAI.xcarchive/Products -maxdepth 4 -name 'NERDAI.app' -type d | head -n 1)"
+          test -n "$APP_PATH"
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/NERDAI.app
+          (cd build/ipa && zip -qry ../NERD-AI-unsigned.ipa Payload)
+          ls -lh build/NERD-AI-unsigned.ipa
+
+      - name: Zip generated Xcode project
+        if: always()
+        run: |
+          if [ -d NERDAI.xcodeproj ]; then
+            zip -qry build/NERD-AI-Xcode-Project.zip NERDAI.xcodeproj project.yml scripts NERDAI NERDAITests README.md 2>/dev/null || zip -qry build/NERD-AI-Xcode-Project.zip NERDAI.xcodeproj project.yml scripts NERDAI NERDAITests
+          fi
+
+      - name: Upload IPA + project artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NERD-AI-build-${{ github.run_number }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            build/NERD-AI-unsigned.ipa
+            build/NERD-AI-Xcode-Project.zip
+            docs/screenshots/*.png
+            build/test.log
+            build/archive.log
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="build-${{ github.run_number }}"
+          ASSETS=(build/NERD-AI-unsigned.ipa)
+          [ -f build/NERD-AI-Xcode-Project.zip ] && ASSETS+=(build/NERD-AI-Xcode-Project.zip)
+          for f in docs/screenshots/*.png; do [ -f "$f" ] && ASSETS+=("$f"); done
+          NOTES="NERD AI: офлайн-голосовой помощник для iPhone. Сборка ${{ github.run_number }}."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "NERD AI · сборка ${{ github.run_number }}" --notes "$NOTES" --latest
+          fi

@@ -1,21 +1,25 @@
 import SwiftUI
-import LLM
 
 @main
 struct NERDApp: App {
+    @StateObject private var app = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
-            ZStack {
-                Color(red: 0.02, green: 0.03, blue: 0.02).ignoresSafeArea()
-                Text("NERD AI")
-                    .font(.system(size: 44, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-            }
+            RootView()
+                .environmentObject(app)
+                .environmentObject(app.voice)
+                .environmentObject(app.localBrain)
+                .environmentObject(app.network)
+                .preferredColorScheme(.dark)
+                .tint(NerdTheme.accent)
+                .onChange(of: scenePhase) { _, phase in
+                    if phase != .active {
+                        app.voice.cancelListening()
+                        app.voice.interruptSpeech()
+                    }
+                }
         }
     }
-}
-
-// Проверка линковки локального движка (заменяется реальным LocalBrain).
-enum _LLMLinkProbe {
-    static func type() -> LLM.Type { LLM.self }
 }

@@ -60,7 +60,6 @@ jobs:
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/Tests.xcresult \
-            CODE_SIGNING_ALLOWED=NO \
             | tee build/test.log
 
       - name: Build simulator app & screenshot
@@ -73,7 +72,6 @@ jobs:
             -configuration Debug \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
             -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
             -quiet 2>&1 | tee build/sim-build.log
           APP="build/DerivedData/Build/Products/Debug-iphonesimulator/NERDAI.app"
           ls -la "$APP" || true

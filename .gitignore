@@ -22,3 +22,6 @@ NERDAI/Resources/*.gguf
 
 # Node
 node_modules/
+
+# Local tooling (never commit)
+.gh-local/
